@@ -1,0 +1,147 @@
+// FlClash Windows 0.9.7-pre | Single US node
+// 从 src/override.js 生成。直接导入此文件即可。
+function main(config) {
+  var nodes = config && config.proxies;
+  if (!Array.isArray(nodes) || nodes.length !== 1) {
+    throw new Error("此脚本仅适用于含有一个内联节点的美区订阅。");
+  }
+  var node = nodes[0];
+  if (!node || typeof node.name !== "string" || !node.name.trim() || !node.type ||
+      /^(DIRECT|REJECT|REJECT-DROP|PASS|PASS-RULE|GLOBAL|COMPATIBLE|DNS)$/i.test(node.name) ||
+      /^(direct|reject|pass|dns)$/i.test(node.type)) {
+    throw new Error("请检查订阅节点的名称和类型。");
+  }
+
+  // 直接引用订阅中的唯一节点，不重写协议、密钥或传输参数。
+  var usa = node.name === "USA" ? "USA-Only" : "USA";
+  var groups = [{ name: usa, type: "select", proxies: [node.name] }];
+  var rules = [];
+  var policy = {};
+  var local = "system://";
+  var domestic = ["https://doh.pub/dns-query#DIRECT", "https://dns.alidns.com/dns-query#DIRECT"];
+  var overseas = ["https://1.1.1.1/dns-query#" + usa, "https://8.8.8.8/dns-query#" + usa];
+  var campus = ["edu.cn", "ustb.cn"];
+  var realIP = ["geosite:private", "+.pool.ntp.org", "time.*.com"];
+  campus.forEach(function (suffix) { realIP.push("+." + suffix); });
+
+  // 用同一张有序清单生成流量和 DNS 策略，防止两者对重叠域名作出不同判断。
+  function domainRule(condition, key, target, servers) {
+    rules.push(condition + "," + target);
+    policy[key] = servers;
+    if (target === usa) {
+      // 内核可能跳过不支持 UDP 的出口，不能再命中后面的国内直连规则。
+      rules.push("AND,((NETWORK,udp),(" + condition + ")),REJECT");
+    }
+  }
+  function domains(target, servers, suffixes, sites) {
+    suffixes.forEach(function (suffix) {
+      domainRule("DOMAIN-SUFFIX," + suffix, "+." + suffix, target, servers);
+    });
+    sites.forEach(function (site) {
+      domainRule("GEOSITE," + site, "geosite:" + site, target, servers);
+    });
+  }
+
+  domains("DIRECT", local, campus, ["private"]);
+  [
+    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+    "100.64.0.0/10", "169.254.0.0/16", "224.0.0.0/4",
+    "::1/128", "fc00::/7", "fe80::/10", "ff00::/8"
+  ].forEach(function (cidr) {
+    var type = cidr.indexOf(":") === -1 ? "IP-CIDR" : "IP-CIDR6";
+    rules.push(type + "," + cidr + ",DIRECT,no-resolve");
+  });
+
+  // Google 学术和中国域名也属于 Google，必须先于期刊和国内分类。
+  domains(usa, overseas, [
+    "google.com", "google.com.hk", "google.cn", "googleapis.cn", "gstatic.cn",
+    "googleapis.com", "googleusercontent.com", "gstatic.com", "googlevideo.com"
+  ], ["google", "google-gemini", "youtube"]);
+
+  if (node.name === "CS2") throw new Error("请将节点改名以免与 CS2 策略组重名。");
+  groups.push({ name: "CS2", type: "select", proxies: ["DIRECT", "PASS"] });
+  // PASS 让游戏继续匹配后续域名和 IP 规则。Steam 主程序不在此列表中。
+  [
+    "cs2.exe", "5EClient.exe", "Bucky64.exe", "完美世界竞技平台.exe",
+    "pwautil.exe", "pwautil64.exe", "WmgpOptimizer.exe", "WmgpOptimizer_x64.exe"
+  ].forEach(function (name) { rules.push("PROCESS-NAME," + name + ",CS2"); });
+  rules.push("PROCESS-PATH-REGEX,(?i)[\\\\/]vibran[\\\\/](steamlauncher|steamnet_check)\\.exe$,CS2");
+  domains("DIRECT", domestic, [
+    "windowsupdate.com", "windowsupdate.microsoft.com", "update.microsoft.com", "delivery.mp.microsoft.com"
+  ], ["apple-cn"]);
+  realIP.push("+.msftconnecttest.com", "+.msftncsi.com", "localhost.ptlogin2.qq.com", "localhost.sec.qq.com");
+
+  // 这两类也会被期刊库收录，按原有例外走美区。
+  domains(usa, overseas, [], ["sci-hub", "z-library"]);
+  // 学术数据库和外文期刊即使也在海外分类里，仍走本地网络。
+  domains("DIRECT", domestic, [
+    "cnki.net", "wanfangdata.com.cn", "cqvip.com", "nature.com", "springernature.com",
+    "springer.com", "rsc.org", "sciencedirect.com", "elsevier.com", "els-cdn.com",
+    "wiley.com", "acs.org", "ieee.org", "science.org", "cell.com", "tandfonline.com",
+    "mdpi.com", "iop.org", "aip.org", "aps.org", "oup.com", "cambridge.org",
+    "webofscience.com", "clarivate.com", "endnote.com", "arxiv.org", "researchgate.net"
+  ], ["category-scholar-cn", "category-scholar-!cn"]);
+
+  domains("DIRECT", domestic, [
+    // 通信、支付和购物
+    "qq.com", "weixin.com", "wechat.com", "qpic.cn", "qlogo.cn", "gtimg.com",
+    "weixinbridge.com", "weiyun.com", "alipay.com", "alipayobjects.com",
+    "taobao.com", "tmall.com", "alicdn.com", "tbcdn.cn", "goofish.com",
+    "jd.com", "360buyimg.com", "jdpay.com", "pinduoduo.com", "yangkeduo.com",
+    // 视频、音乐、社区和内容分发
+    "bilibili.com", "b23.tv", "biliapi.net", "biliapi.com", "hdslb.com",
+    "bilivideo.com", "bilivideo.cn", "xiaohongshu.com", "xhscdn.com", "xhslink.com",
+    "douyin.com", "douyincdn.com", "douyinpic.com", "douyinvod.com", "snssdk.com",
+    "weibo.com", "sinaimg.cn", "zhihu.com", "zhimg.com", "iqiyi.com", "youku.com",
+    "music.163.com", "126.net", "kuwo.cn", "kugou.com", "huya.com", "douyu.com",
+    // 搜索、网盘、办公和学习平台
+    "baidu.com", "bdimg.com", "bcebos.com", "baidupcs.com", "baidubce.com",
+    "aliyundrive.com", "alipan.com", "aliyun.com", "aliyuncs.com", "quark.cn",
+    "wps.cn", "kdocs.cn", "feishu.cn", "dingtalk.com", "amap.com", "meituan.com",
+    "gewulab.com", "chaoxing.com", "xuetangx.com", "icourse163.org", "jinshuju.net",
+    // 国产 AI 和国内 DNS
+    "deepseek.com", "qianwen.com", "qianwenai.com", "tongyi.com", "kimi.com",
+    "moonshot.cn", "doubao.com", "bigmodel.cn", "doh.pub", "alidns.com"
+  ], ["microsoft@cn"]);
+
+  // 显式例外之后先识别海外服务，最后再查国内域名库。
+  domains(usa, overseas, [], ["geolocation-!cn"]);
+  domains("DIRECT", domestic, [], ["cn"]);
+
+  // 已有域名时即便内核同时知道大陆 IP，也不能按 IP 放行。
+  rules.push("DOMAIN-REGEX,.+," + usa);
+  rules.push("AND,((NETWORK,udp),(DOMAIN-REGEX,.+)),REJECT");
+  rules.push("GEOIP,CN,DIRECT,no-resolve");
+  rules.push("NETWORK,udp," + usa, "NETWORK,udp,REJECT", "MATCH," + usa);
+
+  config.mode = "rule";
+  config["proxy-groups"] = groups;
+  config.rules = rules;
+  config.dns = {
+    enable: true,
+    ipv6: false,
+    "enhanced-mode": "fake-ip",
+    "fake-ip-range": "198.18.0.1/16",
+    "fake-ip-filter": realIP,
+    "use-hosts": false,
+    "use-system-hosts": false,
+    "respect-rules": false,
+    "default-nameserver": ["223.5.5.5", "119.29.29.29"],
+    "proxy-server-nameserver": domestic,
+    "nameserver-policy": policy,
+    nameserver: overseas
+  };
+  config.sniffer = {
+    enable: true,
+    "force-dns-mapping": true,
+    "parse-pure-ip": true,
+    "override-destination": false,
+    sniff: {
+      HTTP: { ports: [80, "8080-8880"] },
+      TLS: { ports: [443] },
+      QUIC: { ports: [443] }
+    },
+    "skip-domain": ["+.ustb.edu.cn", "+.ustb.cn"]
+  };
+  return config;
+}

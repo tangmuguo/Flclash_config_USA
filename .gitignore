@@ -1,0 +1,16 @@
+# 订阅、客户端数据与本地检查用的文件不入库
+*.yaml
+*.yml
+*.json
+*.db
+*.dat
+*.mmdb
+*.metadb
+*.log
+*.zip
+*.exe
+*.key
+*.pem
+.env*
+.verify*/
+node_modules/

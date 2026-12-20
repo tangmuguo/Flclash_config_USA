@@ -26,7 +26,12 @@ function main(config) {
   function domainRule(condition, key, target, servers) {
     rules.push(condition + "," + target);
     policy[key] = servers;
+    // @Concord
+    if (target !== "DIRECT") {
+    // @endConcord
+    // @Mihomo
     if (target === usa) {
+    // @endMihomo
       // 内核可能跳过不支持 UDP 的出口，不能再命中后面的国内直连规则。
       rules.push("AND,((NETWORK,udp),(" + condition + ")),REJECT");
     }
@@ -40,6 +45,20 @@ function main(config) {
     });
   }
 
+  // @Concord
+  var localPolicy = { "geosite:private": local };
+  campus.forEach(function (suffix) { localPolicy["+." + suffix] = local; });
+  function keepRealIP(list, dnsServers) {
+    list.forEach(function (item) {
+      realIP.push(item);
+      policy[item] = dnsServers;
+    });
+  }
+  // @Android
+  keepRealIP(["+.use-application-dns.net"], "rcode://name_error");
+  // @endAndroid
+  keepRealIP(["+.resolver.arpa"], "rcode://name_error");
+  // @endConcord
   domains("DIRECT", local, campus, ["private"]);
   [
     "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
@@ -57,7 +76,9 @@ function main(config) {
   ], ["google", "google-gemini", "youtube"]);
 
   // @Windows
-  if (node.name === "CS2") throw new Error("请将节点改名以免与 CS2 策略组重名。");
+  if (node.name === "CS2" || node.name === "Academic Web") {
+    throw new Error("请将节点改名以免与 " + node.name + " 策略组重名。");
+  }
   groups.push({ name: "CS2", type: "select", proxies: ["DIRECT", "PASS"] });
   // PASS 让游戏继续匹配后续域名和 IP 规则。Steam 主程序不在此列表中。
   [
@@ -68,9 +89,25 @@ function main(config) {
   domains("DIRECT", domestic, [
     "windowsupdate.com", "windowsupdate.microsoft.com", "update.microsoft.com", "delivery.mp.microsoft.com"
   ], ["apple-cn"]);
-  realIP.push("+.msftconnecttest.com", "+.msftncsi.com", "localhost.ptlogin2.qq.com", "localhost.sec.qq.com");
-  // @end
+  keepRealIP(["+.msftconnecttest.com", "+.msftncsi.com", "localhost.ptlogin2.qq.com", "localhost.sec.qq.com"], domestic);
+  // @endWindows
   // @Android
+  // @Concord
+  if (node.name === "Firefox" || node.name === "Academic Web") {
+    throw new Error("请将节点改名以免与 " + node.name + " 策略组重名。");
+  }
+  groups.push({ name: "Firefox", type: "select", proxies: ["DIRECT", usa] });
+  // 仅限 Mozilla 服务。默认直连，也可手动切到美区；浏览器中打开的其他站点按各自域名分流。
+  domains("Firefox", domestic, [
+    "firefox.com", "mozilla.org", "mozilla.com", "mozilla.net", "firefoxusercontent.com",
+    "mozgcp.net", "mozaws.net", "mozit.cloud", "mozmail.com", "mozilla.ai", "getpocket.com"
+  ], ["mozilla"]);
+  keepRealIP([
+    "connect.rom.miui.com", "connectivitycheck.platform.hicloud.com",
+    "wifi.vivo.com.cn", "+.coloros.com", "+.allawnos.com", "+.heytapmobile.com"
+  ], domestic);
+  // @endConcord
+  // @Mihomo
   // 仅限 Mozilla 服务。浏览器中打开的其他站点按各自域名分流。
   domains("DIRECT", domestic, [
     "firefox.com", "mozilla.org", "mozilla.com", "mozilla.net", "firefoxusercontent.com",
@@ -78,10 +115,23 @@ function main(config) {
   ], ["mozilla"]);
   realIP.push("connect.rom.miui.com", "connectivitycheck.platform.hicloud.com",
     "wifi.vivo.com.cn", "+.coloros.com", "+.allawnos.com", "+.heytapmobile.com");
-  // @end
+  // @endMihomo
+  // @endAndroid
 
   // 这两类也会被期刊库收录，按原有例外走美区。
   domains(usa, overseas, [], ["sci-hub", "z-library"]);
+  // @Concord
+  groups.push({ name: "Academic Web", type: "select", proxies: ["DIRECT", usa] });
+  // 国内学术库保持直连；外文期刊与国际学术库默认直连，校外或受限时可切到美区。
+  domains("DIRECT", domestic, ["cnki.net", "wanfangdata.com.cn", "cqvip.com"], ["category-scholar-cn"]);
+  domains("Academic Web", domestic, [
+    "nature.com", "springernature.com", "springer.com", "rsc.org", "sciencedirect.com",
+    "elsevier.com", "els-cdn.com", "wiley.com", "acs.org", "ieee.org", "science.org",
+    "cell.com", "tandfonline.com", "mdpi.com", "iop.org", "aip.org", "aps.org", "oup.com",
+    "cambridge.org", "webofscience.com", "clarivate.com", "endnote.com", "arxiv.org", "researchgate.net"
+  ], ["category-scholar-!cn"]);
+  // @endConcord
+  // @Mihomo
   // 学术数据库和外文期刊即使也在海外分类里，仍走本地网络。
   domains("DIRECT", domestic, [
     "cnki.net", "wanfangdata.com.cn", "cqvip.com", "nature.com", "springernature.com",
@@ -90,6 +140,7 @@ function main(config) {
     "mdpi.com", "iop.org", "aip.org", "aps.org", "oup.com", "cambridge.org",
     "webofscience.com", "clarivate.com", "endnote.com", "arxiv.org", "researchgate.net"
   ], ["category-scholar-cn", "category-scholar-!cn"]);
+  // @endMihomo
 
   domains("DIRECT", domestic, [
     // 通信、支付和购物
@@ -128,6 +179,9 @@ function main(config) {
   config.rules = rules;
   config.dns = {
     enable: true,
+    // @Concord
+    "prefer-h3": false,
+    // @endConcord
     ipv6: false,
     "enhanced-mode": "fake-ip",
     "fake-ip-range": "198.18.0.1/16",
@@ -135,8 +189,17 @@ function main(config) {
     "use-hosts": false,
     "use-system-hosts": false,
     "respect-rules": false,
+    // @Concord
+    "default-nameserver": ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"],
+    "proxy-server-nameserver": domestic,
+    "proxy-server-nameserver-policy": localPolicy,
+    "direct-nameserver": domestic,
+    "direct-nameserver-follow-policy": true,
+    // @endConcord
+    // @Mihomo
     "default-nameserver": ["223.5.5.5", "119.29.29.29"],
     "proxy-server-nameserver": domestic,
+    // @endMihomo
     "nameserver-policy": policy,
     nameserver: overseas
   };

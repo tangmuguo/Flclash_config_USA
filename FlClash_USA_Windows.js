@@ -1,4 +1,4 @@
-// FlClash Windows 0.9.7-pre | Single US node
+// FlClash Windows 0.9.7-pre.2 | Single US node
 // 从 src/override.js 生成。直接导入此文件即可。
 function main(config) {
   var nodes = config && config.proxies;
@@ -28,7 +28,7 @@ function main(config) {
   function domainRule(condition, key, target, servers) {
     rules.push(condition + "," + target);
     policy[key] = servers;
-    if (target === usa) {
+    if (target !== "DIRECT") {
       // 内核可能跳过不支持 UDP 的出口，不能再命中后面的国内直连规则。
       rules.push("AND,((NETWORK,udp),(" + condition + ")),REJECT");
     }
@@ -42,6 +42,15 @@ function main(config) {
     });
   }
 
+  var localPolicy = { "geosite:private": local };
+  campus.forEach(function (suffix) { localPolicy["+." + suffix] = local; });
+  function keepRealIP(list, dnsServers) {
+    list.forEach(function (item) {
+      realIP.push(item);
+      policy[item] = dnsServers;
+    });
+  }
+  keepRealIP(["+.resolver.arpa"], "rcode://name_error");
   domains("DIRECT", local, campus, ["private"]);
   [
     "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
@@ -58,7 +67,9 @@ function main(config) {
     "googleapis.com", "googleusercontent.com", "gstatic.com", "googlevideo.com"
   ], ["google", "google-gemini", "youtube"]);
 
-  if (node.name === "CS2") throw new Error("请将节点改名以免与 CS2 策略组重名。");
+  if (node.name === "CS2" || node.name === "Academic Web") {
+    throw new Error("请将节点改名以免与 " + node.name + " 策略组重名。");
+  }
   groups.push({ name: "CS2", type: "select", proxies: ["DIRECT", "PASS"] });
   // PASS 让游戏继续匹配后续域名和 IP 规则。Steam 主程序不在此列表中。
   [
@@ -69,18 +80,19 @@ function main(config) {
   domains("DIRECT", domestic, [
     "windowsupdate.com", "windowsupdate.microsoft.com", "update.microsoft.com", "delivery.mp.microsoft.com"
   ], ["apple-cn"]);
-  realIP.push("+.msftconnecttest.com", "+.msftncsi.com", "localhost.ptlogin2.qq.com", "localhost.sec.qq.com");
+  keepRealIP(["+.msftconnecttest.com", "+.msftncsi.com", "localhost.ptlogin2.qq.com", "localhost.sec.qq.com"], domestic);
 
   // 这两类也会被期刊库收录，按原有例外走美区。
   domains(usa, overseas, [], ["sci-hub", "z-library"]);
-  // 学术数据库和外文期刊即使也在海外分类里，仍走本地网络。
-  domains("DIRECT", domestic, [
-    "cnki.net", "wanfangdata.com.cn", "cqvip.com", "nature.com", "springernature.com",
-    "springer.com", "rsc.org", "sciencedirect.com", "elsevier.com", "els-cdn.com",
-    "wiley.com", "acs.org", "ieee.org", "science.org", "cell.com", "tandfonline.com",
-    "mdpi.com", "iop.org", "aip.org", "aps.org", "oup.com", "cambridge.org",
-    "webofscience.com", "clarivate.com", "endnote.com", "arxiv.org", "researchgate.net"
-  ], ["category-scholar-cn", "category-scholar-!cn"]);
+  groups.push({ name: "Academic Web", type: "select", proxies: ["DIRECT", usa] });
+  // 国内学术库保持直连；外文期刊与国际学术库默认直连，校外或受限时可切到美区。
+  domains("DIRECT", domestic, ["cnki.net", "wanfangdata.com.cn", "cqvip.com"], ["category-scholar-cn"]);
+  domains("Academic Web", domestic, [
+    "nature.com", "springernature.com", "springer.com", "rsc.org", "sciencedirect.com",
+    "elsevier.com", "els-cdn.com", "wiley.com", "acs.org", "ieee.org", "science.org",
+    "cell.com", "tandfonline.com", "mdpi.com", "iop.org", "aip.org", "aps.org", "oup.com",
+    "cambridge.org", "webofscience.com", "clarivate.com", "endnote.com", "arxiv.org", "researchgate.net"
+  ], ["category-scholar-!cn"]);
 
   domains("DIRECT", domestic, [
     // 通信、支付和购物
@@ -119,6 +131,7 @@ function main(config) {
   config.rules = rules;
   config.dns = {
     enable: true,
+    "prefer-h3": false,
     ipv6: false,
     "enhanced-mode": "fake-ip",
     "fake-ip-range": "198.18.0.1/16",
@@ -126,8 +139,11 @@ function main(config) {
     "use-hosts": false,
     "use-system-hosts": false,
     "respect-rules": false,
-    "default-nameserver": ["223.5.5.5", "119.29.29.29"],
+    "default-nameserver": ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"],
     "proxy-server-nameserver": domestic,
+    "proxy-server-nameserver-policy": localPolicy,
+    "direct-nameserver": domestic,
+    "direct-nameserver-follow-policy": true,
     "nameserver-policy": policy,
     nameserver: overseas
   };

@@ -25,7 +25,7 @@ function profile(name = "Single relay") {
 
 // 模拟规则的先后关系。GeoSite 分类和目的 IP 是否在中国由每个用例明确给出。
 function route(cfg, {
-  host = "", sites = [], cn = false, process = "",
+  host = "", sites = [], cn = false, process = "", port = 443, ip = "",
   game = "DIRECT", firefox = "DIRECT", academic = "DIRECT", udp = false
 }) {
   function hit(type, value) {
@@ -35,9 +35,10 @@ function route(cfg, {
       case "PROCESS-NAME": return process === value;
       case "PROCESS-PATH-REGEX": return new RegExp(value.replace(/^\(\?i\)/, ""), "i").test(process);
       case "DOMAIN-REGEX": return new RegExp(value).test(host);
+      case "DST-PORT": return String(port) === value;
       case "GEOIP": return value === "CN" && cn;
       case "NETWORK": return value === "udp" && udp;
-      case "IP-CIDR": case "IP-CIDR6": return false;
+      case "IP-CIDR": case "IP-CIDR6": return ip !== "" && value.startsWith(ip + "/");
       case "MATCH": return true;
       default: throw new Error("缺少测试匹配器 " + type);
     }
@@ -76,6 +77,17 @@ for (const platform of ["Windows", "Android", "Android_Concord"]) {
     assert.throws(() => main({ proxies: [] }));
     assert.throws(() => main({ proxies: initial.proxies.concat(initial.proxies) }));
     assert.throws(() => main(profile("DIRECT")));
+    assert.throws(() => main(profile("TAILSCALE")));
+    assert.throws(() => main(profile("REJECT-TINYGIF")));
+    assert.throws(() => main(profile(" DIRECT ")));
+    assert.throws(() => main({ proxies: [{ name: "ts", type: "tailscale" }] }));
+    const polluted = Object.assign(profile(), {
+      "rule-providers": { old: { type: "http", url: "https://example.com/r.yaml" } },
+      "sub-rules": { old: ["MATCH,DIRECT"] }
+    });
+    const cleaned = main(polluted);
+    assert.equal(cleaned["rule-providers"], undefined);
+    assert.equal(cleaned["sub-rules"], undefined);
     const renamed = main(profile("USA"));
     assert.equal(renamed.rules.at(-1), "MATCH,USA-Only");
     assert.ok(renamed.dns.nameserver.every(url => url.endsWith("#USA-Only")));
@@ -108,7 +120,11 @@ for (const platform of ["Windows", "Android", "Android_Concord"]) {
       assert.equal(route(cfg, { udp }), "USA");
     }
     assert.ok(cfg.rules.includes("GEOIP,CN,DIRECT,no-resolve"));
+    assert.ok(cfg.rules.includes("IP-CIDR,255.255.255.255/32,DIRECT,no-resolve"));
+    assert.ok(cfg.rules.includes("IP-CIDR,202.204.48.0/20,DIRECT,no-resolve"));
+    assert.ok(cfg.rules.includes("IP-CIDR6,2001:da8::/32,DIRECT,no-resolve"));
     assert.ok(cfg.rules.filter(r => r.startsWith("IP-CIDR")).every(r => r.endsWith(",DIRECT,no-resolve")));
+    assert.equal(route(cfg, { ip: "255.255.255.255", udp: true }), "DIRECT");
   });
 
   test(platform + " 不支持 UDP 时拒绝代理请求，不落到后面的直连", () => {
@@ -118,6 +134,8 @@ for (const platform of ["Windows", "Android", "Android_Concord"]) {
     assert.equal(route(noUdp, { host: "unknown.org", cn: true, udp: true }), "REJECT");
     assert.equal(route(noUdp, { udp: true }), "REJECT");
     assert.equal(route(noUdp, { host: "bilibili.com", udp: true }), "DIRECT");
+    assert.equal(route(noUdp, { host: "time.windows.com", sites: ["geolocation-!cn"], port: 123, udp: true }), "DIRECT");
+    assert.equal(route(noUdp, { port: 123, udp: true }), "DIRECT");
     assert.equal(route(noUdp, { host: "unknown.org" }), "USA");
     if (isConcord) {
       assert.equal(route(noUdp, { host: "www.nature.com", sites: ["cn"], udp: true }), "DIRECT");
@@ -226,6 +244,8 @@ test("Windows 更新和苹果中国仅在桌面端额外放行，Mozilla 仅在 
   assert.ok(android.rules.every(rule => !rule.startsWith("PROCESS-")));
   assert.ok(androidConcord.rules.every(rule => !rule.startsWith("PROCESS-")));
   assert.equal(route(win, { host: "dl.delivery.mp.microsoft.com" }), "DIRECT");
+  assert.equal(route(win, { host: "www.msftconnecttest.com", sites: ["geolocation-!cn"] }), "DIRECT");
+  assert.equal(route(win, { host: "dns.msftncsi.com", sites: ["geolocation-!cn"] }), "DIRECT");
   assert.equal(route(win, { host: "a1.mzstatic.com", sites: ["apple-cn", "geolocation-!cn"] }), "DIRECT");
   assert.equal(route(android, { host: "a1.mzstatic.com", sites: ["apple-cn", "geolocation-!cn"] }), "USA");
   assert.equal(route(androidConcord, { host: "a1.mzstatic.com", sites: ["apple-cn", "geolocation-!cn"] }), "USA");

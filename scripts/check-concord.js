@@ -14,7 +14,7 @@ const targets = [
 ].map(entry => {
   const full = path.join(__dirname, "..", entry.file);
   const main = vm.runInNewContext(fs.readFileSync(full, "utf8") + "\nmain", Object.create(null), { filename: full });
-  return Object.assign({}, entry, { main });
+  return Object.assign({}, entry, { full, main });
 });
 
 const cases = {
@@ -54,18 +54,50 @@ const cases = {
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "flclash-usa-concord-"));
 const profile = path.join(dir, "profile.json");
+const rawSource = path.join(dir, "subscription.json");
+const recipe = path.join(dir, "recipe.json");
 try {
-  for (const { label, flags, main } of targets) {
+  for (const { label, flags, full, main } of targets) {
     for (const [caseName, proxy] of Object.entries(cases)) {
-      fs.writeFileSync(profile, JSON.stringify(main({ mode: "rule", proxies: [structuredClone(proxy)] })));
-      const output = execFileSync(core, ["-t", "-c", profile, ...flags], {
+      const sub = {
+        "mixed-port": 7890,
+        proxies: [structuredClone(proxy)],
+        "proxy-groups": [{ name: "PROXY", type: "select", proxies: [proxy.name, "DIRECT"] }],
+        rules: ["MATCH,PROXY"]
+      };
+      // 1. 校验 Node VM 生成的完整配置
+      fs.writeFileSync(profile, JSON.stringify(main(structuredClone(sub))));
+      const directOut = execFileSync(core, ["-t", "-c", profile, ...flags], {
         encoding: "utf8",
         windowsHide: true,
         cwd: dir,
         timeout: 15000
       });
-      assert.deepEqual(JSON.parse(output).warnings, [], label + " · " + caseName + " " + output);
-      console.log(label + " · " + caseName + " 通过，零警告");
+      assert.deepEqual(JSON.parse(directOut).warnings, [], label + " · " + caseName + " (direct) " + directOut);
+
+      // 2. 校验 FlClash 0.9.7-pre.2 实际使用的 Concord compose 配方与内置 QuickJS 脚本引擎
+      fs.writeFileSync(rawSource, JSON.stringify(sub));
+      fs.writeFileSync(recipe, JSON.stringify({
+        compose: {
+          source: { path: rawSource, inbounds: false, system: false },
+          script: full,
+          providers: path.join(dir, "providers"),
+          patch: [
+            { op: "replace", path: "/mode", value: "rule" },
+            { op: "replace", path: "/find-process-mode", value: label === "Windows" ? "always" : "off" },
+            { op: "replace", path: "/profile/store-selected", value: false },
+            { op: "delete", path: "/mesh" }
+          ]
+        }
+      }));
+      const recipeOut = execFileSync(core, ["-t", "-c", recipe, ...flags], {
+        encoding: "utf8",
+        windowsHide: true,
+        cwd: dir,
+        timeout: 15000
+      });
+      assert.deepEqual(JSON.parse(recipeOut).warnings, [], label + " · " + caseName + " (compose) " + recipeOut);
+      console.log(label + " · " + caseName + " 通过（含 0.9.7-pre.2 compose 配方），零警告");
     }
   }
 } finally {

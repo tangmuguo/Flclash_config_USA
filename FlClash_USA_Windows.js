@@ -6,14 +6,15 @@ function main(config) {
     throw new Error("此脚本仅适用于含有一个内联节点的美区订阅。");
   }
   var node = nodes[0];
-  if (!node || typeof node.name !== "string" || !node.name.trim() || !node.type ||
-      /^(DIRECT|REJECT|REJECT-DROP|PASS|PASS-RULE|GLOBAL|COMPATIBLE|DNS)$/i.test(node.name) ||
-      /^(direct|reject|pass|dns)$/i.test(node.type)) {
+  var nodeName = node && typeof node.name === "string" ? node.name.trim() : "";
+  if (!nodeName || typeof node.type !== "string" || !node.type.trim() ||
+      /^(DIRECT|REJECT|REJECT-DROP|REJECT-TINYGIF|REJECT-DICT|PASS|PASS-RULE|GLOBAL|COMPATIBLE|DNS|TAILSCALE)$/i.test(nodeName) ||
+      /^(direct|reject|pass|dns|tailscale)$/i.test(node.type.trim())) {
     throw new Error("请检查订阅节点的名称和类型。");
   }
 
   // 直接引用订阅中的唯一节点，不重写协议、密钥或传输参数。
-  var usa = node.name === "USA" ? "USA-Only" : "USA";
+  var usa = nodeName === "USA" ? "USA-Only" : "USA";
   var groups = [{ name: usa, type: "select", proxies: [node.name] }];
   var rules = [];
   var policy = {};
@@ -21,7 +22,12 @@ function main(config) {
   var domestic = ["https://doh.pub/dns-query#DIRECT", "https://dns.alidns.com/dns-query#DIRECT"];
   var overseas = ["https://1.1.1.1/dns-query#" + usa, "https://8.8.8.8/dns-query#" + usa];
   var campus = ["edu.cn", "ustb.cn"];
-  var realIP = ["geosite:private", "+.pool.ntp.org", "time.*.com"];
+  var realIP = [
+    "*.lan", "*.local", "*.localhost", "*.test", "*.invalid", "*.localdomain", "WORKGROUP",
+    "geosite:private", "+.stun.*.*", "+.stun.*.*.*", "stun.*.*",
+    "+.pool.ntp.org", "time.*.com", "time.*.gov", "ntp.*.com",
+    "+.music.163.com", "+.126.net", "*.mcdn.bilivideo.cn"
+  ];
   campus.forEach(function (suffix) { realIP.push("+." + suffix); });
 
   // 用同一张有序清单生成流量和 DNS 策略，防止两者对重叠域名作出不同判断。
@@ -46,20 +52,24 @@ function main(config) {
   campus.forEach(function (suffix) { localPolicy["+." + suffix] = local; });
   function keepRealIP(list, dnsServers) {
     list.forEach(function (item) {
-      realIP.push(item);
+      if (realIP.indexOf(item) === -1) realIP.push(item);
       policy[item] = dnsServers;
     });
   }
   keepRealIP(["+.resolver.arpa"], "rcode://name_error");
+  keepRealIP(["time.*.com", "time.*.gov", "ntp.*.com"], domestic);
   domains("DIRECT", local, campus, ["private"]);
   [
     "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
-    "100.64.0.0/10", "169.254.0.0/16", "224.0.0.0/4",
-    "::1/128", "fc00::/7", "fe80::/10", "ff00::/8"
+    "100.64.0.0/10", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
+    "202.204.48.0/20", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8", "2001:da8::/32"
   ].forEach(function (cidr) {
     var type = cidr.indexOf(":") === -1 ? "IP-CIDR" : "IP-CIDR6";
     rules.push(type + "," + cidr + ",DIRECT,no-resolve");
   });
+  // NTP 走本地网络，避免系统时钟偏差导致节点 TLS/Reality 握手与校时互相死锁。
+  rules.push("DST-PORT,123,DIRECT");
+  domains("DIRECT", domestic, ["pool.ntp.org", "time.windows.com", "time.apple.com"], []);
 
   // Google 学术和中国域名也属于 Google，必须先于期刊和国内分类。
   domains(usa, overseas, [
@@ -67,8 +77,8 @@ function main(config) {
     "googleapis.com", "googleusercontent.com", "gstatic.com", "googlevideo.com"
   ], ["google", "google-gemini", "youtube"]);
 
-  if (node.name === "CS2" || node.name === "Academic Web") {
-    throw new Error("请将节点改名以免与 " + node.name + " 策略组重名。");
+  if (nodeName === "CS2" || nodeName === "Academic Web") {
+    throw new Error("请将节点改名以免与 " + nodeName + " 策略组重名。");
   }
   groups.push({ name: "CS2", type: "select", proxies: ["DIRECT", "PASS"] });
   // PASS 让游戏继续匹配后续域名和 IP 规则。Steam 主程序不在此列表中。
@@ -78,9 +88,11 @@ function main(config) {
   ].forEach(function (name) { rules.push("PROCESS-NAME," + name + ",CS2"); });
   rules.push("PROCESS-PATH-REGEX,(?i)[\\\\/]vibran[\\\\/](steamlauncher|steamnet_check)\\.exe$,CS2");
   domains("DIRECT", domestic, [
-    "windowsupdate.com", "windowsupdate.microsoft.com", "update.microsoft.com", "delivery.mp.microsoft.com"
+    "windowsupdate.com", "windowsupdate.microsoft.com", "update.microsoft.com",
+    "delivery.mp.microsoft.com", "msftconnecttest.com", "msftncsi.com"
   ], ["apple-cn"]);
   keepRealIP(["+.msftconnecttest.com", "+.msftncsi.com", "localhost.ptlogin2.qq.com", "localhost.sec.qq.com"], domestic);
+  var skipDomains = ["Mijia Cloud", "+.push.apple.com", "+.edu.cn", "+.ustb.cn"];
 
   // 这两类也会被期刊库收录，按原有例外走美区。
   domains(usa, overseas, [], ["sci-hub", "z-library"]);
@@ -126,6 +138,8 @@ function main(config) {
   rules.push("GEOIP,CN,DIRECT,no-resolve");
   rules.push("NETWORK,udp," + usa, "NETWORK,udp,REJECT", "MATCH," + usa);
 
+  delete config["rule-providers"];
+  delete config["sub-rules"];
   config.mode = "rule";
   config["proxy-groups"] = groups;
   config.rules = rules;
@@ -139,10 +153,10 @@ function main(config) {
     "use-hosts": false,
     "use-system-hosts": false,
     "respect-rules": false,
-    "default-nameserver": ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"],
-    "proxy-server-nameserver": domestic,
+    "default-nameserver": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
+    "proxy-server-nameserver": domestic.slice(),
     "proxy-server-nameserver-policy": localPolicy,
-    "direct-nameserver": domestic,
+    "direct-nameserver": domestic.slice(),
     "direct-nameserver-follow-policy": true,
     "nameserver-policy": policy,
     nameserver: overseas
@@ -154,10 +168,10 @@ function main(config) {
     "override-destination": false,
     sniff: {
       HTTP: { ports: [80, "8080-8880"] },
-      TLS: { ports: [443] },
-      QUIC: { ports: [443] }
+      TLS: { ports: [443, 8443] },
+      QUIC: { ports: [443, 8443] }
     },
-    "skip-domain": ["+.ustb.edu.cn", "+.ustb.cn"]
+    "skip-domain": skipDomains
   };
   return config;
 }

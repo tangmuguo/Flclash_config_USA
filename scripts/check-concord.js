@@ -58,13 +58,57 @@ const rawSource = path.join(dir, "subscription.json");
 const recipe = path.join(dir, "recipe.json");
 
 function check(file, flags, description) {
-  const output = execFileSync(core, ["-t", "-c", file, ...flags], {
-    encoding: "utf8",
-    windowsHide: true,
-    cwd: dir,
-    timeout: 15000
-  });
+  let output;
+  try {
+    output = execFileSync(core, ["-t", "-c", file, ...flags], {
+      encoding: "utf8",
+      windowsHide: true,
+      cwd: dir,
+      timeout: 15000
+    });
+  } catch (error) {
+    throw new Error(description + " " + (error.stdout || error.message), { cause: error });
+  }
   assert.deepEqual(JSON.parse(output).warnings, [], description + " " + output);
+}
+
+// -t 只返回校验结果。利用 compose 的条件读取前面补丁执行后的实际值，
+// 仅在不匹配时引用不存在的出口，让内核拒绝这份临时测试配置。
+function expectValue(path, expected, marker) {
+  return {
+    op: "prepend", path: "/rules", value: ["MATCH," + marker],
+    if: { path, "is-not": expected }
+  };
+}
+
+function checkDns(compose, flags, description, group) {
+  const servers = "/dns/nameserver";
+  const enabled = { path: "/dns/enable", is: true };
+  const fill = { op: "fill", path: servers, if: enabled };
+  const append = { op: "append", path: servers, value: ["system://"], if: enabled };
+  const replace = { op: "replace", path: servers, value: ["9.9.9.9"] };
+  const original = ["https://1.1.1.1/dns-query#" + group, "https://8.8.8.8/dns-query#" + group];
+  const domestic = ["https://doh.pub/dns-query#DIRECT", "https://dns.alidns.com/dns-query#DIRECT"];
+  // 对应 FlClash 0.9.7 lib/common/recipe.dart 的 _dnsAndNtpEntries。
+  for (const [name, edits, expected] of [
+    ["原配置", [], original],
+    ["追加系统 DNS", [fill, append], [...original, "system://"]],
+    ["覆写上游", [replace], ["9.9.9.9"]],
+    ["覆写并追加", [replace, append], ["9.9.9.9", "system://"]]
+  ]) {
+    const patch = [
+      ...compose.patch, ...edits,
+      expectValue("/dns/enable", true, "DNS_DISABLED"),
+      expectValue(servers, expected, "WRONG_NAMESERVER_LIST"),
+      expectValue("/dns/nameserver-policy/+.nature.com", domestic, "WRONG_ACADEMIC_DNS"),
+      expectValue("/dns/nameserver-policy/+.google.com", original, "WRONG_GOOGLE_DNS")
+    ];
+    if (flags.includes("--android")) {
+      patch.push(expectValue("/dns/nameserver-policy/+.mozilla.org", domestic, "WRONG_FIREFOX_DNS"));
+    }
+    fs.writeFileSync(recipe, JSON.stringify({ compose: { ...compose, patch } }));
+    check(recipe, flags, description + " (compose " + name + ")");
+  }
 }
 
 try {
@@ -95,18 +139,8 @@ try {
           { op: "delete", path: "/mesh" }
         ]
       };
-      fs.writeFileSync(recipe, JSON.stringify({ compose }));
-      check(recipe, flags, description + " (compose)");
-
-      // 0.9.7 在开启「追加系统DNS」时通过 fill 和 append 修改脚本生成的列表。
-      const enabled = { path: "/dns/enable", is: true };
-      compose.patch.push(
-        { op: "fill", path: "/dns/nameserver", if: enabled },
-        { op: "append", path: "/dns/nameserver", value: ["system://"], if: enabled }
-      );
-      fs.writeFileSync(recipe, JSON.stringify({ compose }));
-      check(recipe, flags, description + " (compose + system DNS)");
-      console.log(description + " 通过（直接配置、compose、compose 追加系统 DNS），零警告");
+      checkDns(compose, flags, description, proxy.name === "USA" ? "USA-Only" : "USA");
+      console.log(description + " 通过（直接配置及四种 compose DNS 组合），零警告");
     }
   }
 } finally {

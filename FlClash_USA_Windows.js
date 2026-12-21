@@ -67,8 +67,8 @@ function main(config) {
     var type = cidr.indexOf(":") === -1 ? "IP-CIDR" : "IP-CIDR6";
     rules.push(type + "," + cidr + ",DIRECT,no-resolve");
   });
-  // NTP 走本地网络，避免系统时钟偏差导致节点 TLS/Reality 握手与校时互相死锁。
-  rules.push("DST-PORT,123,DIRECT");
+  // NTP 校时不依赖节点握手，TCP 123 仍按目标站点分流。
+  rules.push("AND,((NETWORK,udp),(DST-PORT,123)),DIRECT");
   domains("DIRECT", domestic, ["pool.ntp.org", "time.windows.com", "time.apple.com"], []);
 
   // Google 学术和中国域名也属于 Google，必须先于期刊和国内分类。

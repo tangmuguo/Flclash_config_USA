@@ -31,7 +31,7 @@ https://raw.githubusercontent.com/tangmuguo/Flclash_config_USA/main/FlClash_USA_
 | 访问场景 | Windows | Android |
 | --- | --- | --- |
 | 微信、QQ、淘宝、京东、B 站、小红书、网盘、国产 AI、学习平台 | 直连 | 直连 |
-| 内网、局域网广播、校园网（含北科大 IPv4 与教育网 IPv6）、NTP 校时、知网、万方、维普 | 直连 | 直连 |
+| 内网、局域网广播、校园网（含北科大 IPv4 与教育网 IPv6）、NTP 校时（UDP 123）、知网、万方、维普 | 直连 | 直连 |
 | Nature、IEEE、ScienceDirect、arXiv 等外文期刊与国际学术库 | `Academic Web` 默认直连 | `Academic Web` 默认直连 |
 | Google 学术、Google 中国域名、YouTube、ChatGPT、GitHub | 美区 | 美区 |
 | 微软中国分类 | 直连 | 直连 |
@@ -41,7 +41,7 @@ https://raw.githubusercontent.com/tangmuguo/Flclash_config_USA/main/FlClash_USA_
 | 无分类的域名，即使同时拿到了大陆公网 IP | 美区 | 美区 |
 | 只有目的 IP，没有可识别的域名 | 大陆 IP 直连，其余公网 IP 走美区 | 同左 |
 
-Google 优先于学术和国内分类。Sci-Hub 和 Z-Library 走美区。明确的站点例外之后，先匹配海外域名库，再匹配国内域名库。微信、Firefox 等应用中打开的网页仍按目标站点分流。
+Google 优先于学术和国内分类。Sci-Hub 和 Z-Library 走美区。明确的站点例外之后，先匹配海外域名库，再匹配国内域名库。微信、Firefox 等应用中打开的网页仍按目标站点分流。TCP 123 仍按常规规则分流，原有校时域名继续直连。
 
 只有在内核看不到域名时，才用 `GEOIP,CN,DIRECT,no-resolve` 判断大陆公网 IP。应用自带加密 DNS 且嗅探失败时，内核可能只看到 IP。代理节点不支持 UDP 时，需代理的 UDP 请求会被拒绝。
 
@@ -51,9 +51,13 @@ Google 优先于学术和国内分类。Sci-Hub 和 Z-Library 走美区。明确
 - **外文期刊开关（`Academic Web`）** 在两端均默认选 `DIRECT`。校外访问受限或本地直连缓慢时，可切到 `USA` 强制走美区。知网、万方、维普等国内学术库仍保持直连。
 - **Android 的 `Firefox` 开关** 仅控制 Mozilla 账号、同步与扩展服务，默认选 `DIRECT`，可切到 `USA`。Firefox 浏览器内访问的其他网站按各自域名分流。
 
+切换 `Academic Web` 或 `Firefox` 后，用新连接核对出口。两个开关只改变连接策略。需要本地真实解析时，对应的 DNS 策略仍指定国内 DoH。Fake-IP 或节点远端解析时，可能没有对应的本地上游查询。
+
 ### Android 应用范围
 
 开启 VPN 和 DNS 劫持，检查「访问控制」和「允许应用绕过VPN」。脚本只处理客户端接管的流量。VPN 地址可保留默认设置，如需自定义 IPv4 地址，请避开脚本的 Fake-IP 网段 `198.18.0.0/16`。
+
+Android 对 `connect.rom.miui.com`、`connectivitycheck.platform.hicloud.com` 和 `wifi.vivo.com.cn` 三个联网检测主机精确直连，不依赖 GeoSite 分类。Google 检测仍走美区。`coloros.com`、`allawnos.com`、`heytapmobile.com` 及其子域名保留真实 IP 和国内 DNS，连接继续按通用规则分流。
 
 ## DNS 与节点
 
@@ -61,9 +65,9 @@ Google 优先于学术和国内分类。Sci-Hub 和 Z-Library 走美区。明确
 
 - 内网、`edu.cn` 和 `ustb.cn` 使用系统 DNS。国内站、期刊、NTP、平台服务和 `direct-nameserver` 使用腾讯或阿里加密 DNS。引导解析使用 `223.5.5.5` 和 `1.12.12.12` 的 DoH 服务。
 - 其他域名需要真实解析时，经 `USA` 查询 Cloudflare 或 Google 加密 DNS，不设国内备用解析。脚本关闭 DoH HTTP/3 探测，避免 XHTTP 传输层下的 UDP 套 TCP 开销。
-- 系统及手机厂商连通性检测域名固定走国内 DoH。两端对 `+.resolver.arpa` 返回 `rcode://name_error`，Android 也对 `+.use-application-dns.net` 做相同处理，减少内置加密 DNS 绕过 Fake-IP 的情况。
+- Windows NCSI 和上述 Android 国内厂商检测主机使用国内 DoH。两端对 `+.resolver.arpa` 返回 `rcode://name_error`，Android 也对 `+.use-application-dns.net` 做相同处理，减少内置加密 DNS 绕过 Fake-IP 的情况。
 
-在「工具 → 设置 → 常规」关闭「追加系统DNS」。0.9.7 会在脚本运行后应用客户端设置，开启该选项会把 `system://` 加入上游列表。检查「工具 → 核心 → DNS / 网络」及订阅「扩展」，移除与脚本冲突的覆写项和附加规则。切换到全局或直连模式、绕过 VPN、使用应用自带 DNS 都可能改变结果。
+在「工具 → 设置 → 常规」关闭「追加系统DNS」。0.9.7 会在脚本运行后应用客户端设置，覆写 DNS 上游会替换整个 `nameserver` 列表，开启「追加系统DNS」会在最终列表末尾加入 `system://`。检查「工具 → 核心 → DNS / 网络」及订阅「扩展」，移除与脚本冲突的覆写项和附加规则。切换到全局或直连模式、绕过 VPN、使用应用自带 DNS 都可能改变结果。
 
 脚本直接引用订阅的唯一节点，清理订阅可能残留的 `rule-providers` 与 `sub-rules`，保留原协议和传输参数，不按名称猜测地区。若节点名为 `USA`，主策略组及相关开关项会自动改名为 `USA-Only`。若节点与其他策略组或内核保留出口（含 `TAILSCALE` 等）重名会明确报错。组内没有直连备选，节点掉线时默认代理请求会失败。零节点、多节点或纯 Provider 订阅会提示错误，此时应检查客户端实际加载的配置。脚本无法验证出口所在国家。
 
@@ -77,7 +81,14 @@ node build.js --check
 node --test
 ```
 
-若本机安装了 FlClash 0.9.7，可用自带的内核校验 Windows（`-t`）和 Android（`-t --android`）。每个模拟订阅分别校验直接生成的配置、内核执行脚本的 `compose` 配方，以及开启「追加系统DNS」时的配方。任何警告都会使校验失败。
+默认测试模拟域名分类，使用实际 IPv4、IPv6 网段检查边界。要额外核对本地 GeoSite 分类及规则优先级，可在 PowerShell 中指定 FlClash 自带的可信数据库路径。未指定时跳过这一项。
+
+```powershell
+$env:FLCLASH_GEOSITE = 'E:\FlClash\data\flutter_assets\assets\data\GEOSITE.dat'
+node --test
+```
+
+FlClash 0.9.7 自带的内核可校验 Windows（`-t`）和 Android（`-t --android`）。每个模拟订阅分别校验直接配置，以及原配置、追加系统 DNS、覆写上游、覆写后追加四种 `compose` 组合。配方通过条件检查最终上游列表和关键域名的 DNS 策略，发现差异时会故意引用不存在的出口（如 `WRONG_NAMESERVER_LIST`），让内核报告失败。任何警告也会使校验失败。测试不启动代理，不检查真实网站或节点的可达性。
 
 ```sh
 node scripts/check-concord.js "E:\FlClash\FlClashCore.exe"

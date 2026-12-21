@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { BlockList, isIP } = require("node:net");
 
 function load(platform) {
   const file = path.join(__dirname, "..", "FlClash_USA_" + platform + ".js");
@@ -26,11 +27,12 @@ function profile(name = "Single relay") {
 // 模拟规则的先后关系。GeoSite 分类和目的 IP 是否在中国由每个用例明确给出。
 function route(cfg, {
   host = "", sites = [], cn = false, process = "", port = 443, ip = "",
-  game = "DIRECT", firefox = "DIRECT", academic = "DIRECT", udp = false
+  game, firefox, academic, udp = false
 }) {
   function hit(type, value) {
     switch (type) {
       case "DOMAIN-SUFFIX": return host === value || host.endsWith("." + value);
+      case "DOMAIN": return host === value;
       case "GEOSITE": return sites.includes(value);
       case "PROCESS-NAME": return process === value;
       case "PROCESS-PATH-REGEX": return new RegExp(value.replace(/^\(\?i\)/, ""), "i").test(process);
@@ -38,21 +40,34 @@ function route(cfg, {
       case "DST-PORT": return String(port) === value;
       case "GEOIP": return value === "CN" && cn;
       case "NETWORK": return value === "udp" && udp;
-      case "IP-CIDR": case "IP-CIDR6": return ip !== "" && value.startsWith(ip + "/");
+      case "IP-CIDR": case "IP-CIDR6": {
+        const family = type === "IP-CIDR" ? 4 : 6;
+        if (isIP(ip) !== family) return false;
+        const [network, prefix] = value.split("/");
+        const block = new BlockList();
+        const addressType = family === 4 ? "ipv4" : "ipv6";
+        block.addSubnet(network, Number(prefix), addressType);
+        return block.check(ip, addressType);
+      }
       case "MATCH": return true;
       default: throw new Error("缺少测试匹配器 " + type);
     }
   }
   const toggles = { CS2: game, Firefox: firefox, "Academic Web": academic };
   for (const rule of cfg.rules) {
-    const guard = /^AND,\(\(NETWORK,udp\),\(([^,]+),(.+)\)\),REJECT$/.exec(rule);
+    const guard = /^AND,\(\(NETWORK,udp\),\(([^,]+),(.+)\)\),(DIRECT|REJECT)$/.exec(rule);
     if (guard) {
-      if (udp && hit(guard[1], guard[2])) return "REJECT";
+      if (udp && hit(guard[1], guard[2])) return guard[3];
       continue;
     }
     const [type, value, target] = rule.split(",");
     if (!hit(type, value)) continue;
-    const result = Object.hasOwn(toggles, target) ? toggles[target] : target || value;
+    let result = target || value;
+    if (Object.hasOwn(toggles, target)) {
+      const group = cfg["proxy-groups"].find(g => g.name === target);
+      result = toggles[target] ?? group.proxies[0];
+      assert.ok(group.proxies.includes(result), target + " 没有出口 " + result);
+    }
     if (result === "PASS" || ((result === "USA" || result === "USA-Only") && udp && !cfg.proxies[0].udp)) continue;
     return result;
   }
@@ -128,6 +143,49 @@ for (const platform of ["Windows", "Android"]) {
     assert.equal(route(cfg, { ip: "255.255.255.255", udp: true }), "DIRECT");
   });
 
+  test(platform + " 校园网、教育网和私网 CIDR 边界", () => {
+    for (const ip of [
+      "202.204.48.0", "202.204.63.255", "2001:da8::", "2001:da8:ffff:ffff:ffff:ffff:ffff:ffff",
+      "10.0.0.1", "172.16.0.0", "172.31.255.255", "192.168.1.1", "100.64.0.0",
+      "100.127.255.255", "127.0.0.1", "169.254.1.1", "::1", "fc00::1", "fdff::1", "fe80::1", "ff02::1"
+    ]) {
+      assert.equal(route(cfg, { ip }), "DIRECT", ip);
+      assert.equal(route(cfg, { ip, udp: true }), "DIRECT", ip);
+    }
+    for (const ip of [
+      "202.204.47.255", "202.204.64.0", "2001:da7:ffff::1", "2001:da9::1",
+      "172.15.255.255", "172.32.0.0", "100.63.255.255", "100.128.0.0", "fbff::1", "fe00::1"
+    ]) {
+      assert.equal(route(cfg, { ip }), "USA", ip);
+    }
+  });
+
+  test(platform + " NTP 仅放行 UDP 123，其他端口及 TCP 按规则分流", () => {
+    assert.ok(cfg.rules.includes("AND,((NETWORK,udp),(DST-PORT,123)),DIRECT"));
+    assert.ok(!cfg.rules.includes("DST-PORT,123,DIRECT"));
+    assert.equal(route(cfg, { host: "unknown.org", port: 123, udp: true }), "DIRECT");
+    assert.equal(route(cfg, { host: "unknown.org", port: 123 }), "USA");
+    assert.equal(route(cfg, { host: "unknown.org", port: 124, udp: true }), "USA");
+    assert.equal(route(cfg, { host: "www.google.com", port: 123 }), "USA");
+    assert.equal(route(cfg, { host: "time.windows.com", port: 123 }), "DIRECT");
+  });
+
+  test(platform + " 未命中域名库时仅安卓对三个检测主机额外直连", () => {
+    for (const host of [
+      "connect.rom.miui.com", "connectivitycheck.platform.hicloud.com", "wifi.vivo.com.cn"
+    ]) {
+      assert.equal(route(cfg, { host }), platform === "Android" ? "DIRECT" : "USA", host);
+      assert.equal(route(cfg, { host: "sub." + host }), "USA", host);
+    }
+    for (const sites of [[], ["geolocation-!cn"]]) {
+      assert.equal(route(cfg, { host: "connectivitycheck.gstatic.com", sites }), "USA");
+    }
+    for (const host of ["api.coloros.com", "api.allawnos.com", "api.heytapmobile.com"]) {
+      assert.equal(route(cfg, { host }), "USA");
+      assert.equal(route(cfg, { host, sites: ["cn"] }), "DIRECT");
+    }
+  });
+
   test(platform + " 不支持 UDP 时拒绝代理请求，不落到后面的直连", () => {
     const noUdp = main(profile());
     noUdp.proxies[0].udp = false;
@@ -152,8 +210,8 @@ for (const platform of ["Windows", "Android"]) {
     assert.ok(dns.nameserver.length > 0 && dns.nameserver.every(u => /^https:.*#USA$/.test(u)));
     for (const rule of cfg.rules) {
       const [type, value, target] = rule.split(",");
-      if (type !== "GEOSITE" && type !== "DOMAIN-SUFFIX") continue;
-      const key = (type === "GEOSITE" ? "geosite:" : "+.") + value;
+      if (!["GEOSITE", "DOMAIN-SUFFIX", "DOMAIN"].includes(type)) continue;
+      const key = (type === "GEOSITE" ? "geosite:" : type === "DOMAIN" ? "" : "+.") + value;
       if (["+.edu.cn", "+.ustb.cn", "geosite:private"].includes(key)) {
         assert.equal(policy[key], "system://");
         assert.ok(dns["fake-ip-filter"].includes(key));
@@ -195,6 +253,22 @@ for (const platform of ["Windows", "Android"]) {
     assert.ok(cfg.sniffer["parse-pure-ip"]);
   });
 }
+
+test("切换期刊和 Mozilla 出口后，真实解析策略仍指定国内 DoH，节点重名也能切回直连", () => {
+  for (const platform of ["Windows", "Android"]) {
+    const cfg = load(platform)(profile("USA"));
+    const checks = [["academic", "www.nature.com", "+.nature.com"], ["academic", "ieeexplore.ieee.org", "+.ieee.org"]];
+    if (platform === "Android") checks.push(["firefox", "addons.mozilla.org", "+.mozilla.org"]);
+    for (const [toggle, host, key] of checks) {
+      for (const selected of [undefined, "USA-Only", "DIRECT"]) {
+        assert.equal(route(cfg, { host, [toggle]: selected }), selected ?? "DIRECT", host);
+        assert.deepEqual(Array.from(cfg.dns["nameserver-policy"][key]), [
+          "https://doh.pub/dns-query#DIRECT", "https://dns.alidns.com/dns-query#DIRECT"
+        ]);
+      }
+    }
+  }
+});
 
 test("Windows 的 CS2、完美、5E 共用开关，PASS 恢复后续分流", () => {
   const main = load("Windows");
@@ -243,4 +317,36 @@ test("Windows 更新和苹果中国仅在桌面端额外放行，Mozilla 仅在 
   assert.equal(route(win, { host: "addons.mozilla.org" }), "USA");
   assert.equal(route(android, { host: "addons.mozilla.org" }), "DIRECT");
   assert.equal(route(android, { host: "github.com", process: "org.mozilla.firefox" }), "USA");
+});
+
+test("本地 GeoSite 分类与两端规则顺序", { skip: !process.env.FLCLASH_GEOSITE }, () => {
+  const win = load("Windows")(profile());
+  const android = load("Android")(profile());
+  const names = new Set([...win.rules, ...android.rules]
+    .filter(rule => rule.startsWith("GEOSITE,")).map(rule => rule.split(",")[1]));
+  const classify = require("../scripts/geosite")(process.env.FLCLASH_GEOSITE, names);
+  // 主机、应存在的分类、默认出口、切到美区后的出口、适用平台。
+  for (const [host, category, expected, switched = expected, targets = [win, android]] of [
+    ["www.nature.com", "category-scholar-!cn", "DIRECT", "USA"],
+    ["ieeexplore.ieee.org", "category-scholar-!cn", "DIRECT", "USA"],
+    ["www.cnki.net", "category-scholar-cn", "DIRECT"],
+    ["www.10086.cn", "cn", "DIRECT"],
+    ["cn.bing.com", "microsoft@cn", "DIRECT"],
+    ["scholar.google.com", "google", "USA"],
+    ["connectivitycheck.android.com", "google", "USA"],
+    ["github.com", "geolocation-!cn", "USA"],
+    ["addons.mozilla.org", "mozilla", "USA", "USA", [win]],
+    ["addons.mozilla.org", "mozilla", "DIRECT", "USA", [android]],
+    ["connect.rom.miui.com", null, "DIRECT", "DIRECT", [android]],
+    ["connectivitycheck.platform.hicloud.com", null, "DIRECT", "DIRECT", [android]],
+    ["wifi.vivo.com.cn", null, "DIRECT", "DIRECT", [android]]
+  ]) {
+    const sites = classify(host);
+    const message = host + " 命中 " + sites.join(", ");
+    if (category) assert.ok(sites.includes(category), message);
+    for (const cfg of targets) {
+      assert.equal(route(cfg, { host, sites }), expected, message);
+      assert.equal(route(cfg, { host, sites, academic: "USA", firefox: "USA" }), switched, message);
+    }
+  }
 });

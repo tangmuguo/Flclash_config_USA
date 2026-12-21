@@ -18,7 +18,7 @@ function profile(name = "Single relay") {
     }],
     "proxy-groups": [{ name: "PROXY", type: "select", proxies: [name, "DIRECT"] }],
     rules: ["MATCH,PROXY"],
-    dns: { nameserver: ["system://"], fallback: ["system://"] },
+    dns: { nameserver: ["system://"], fallback: ["system://"], "append-system": true },
     tun: { enable: true }
   };
 }
@@ -59,8 +59,7 @@ function route(cfg, {
   throw new Error("没有兜底规则");
 }
 
-for (const platform of ["Windows", "Android", "Android_Concord"]) {
-  const isConcord = platform !== "Android";
+for (const platform of ["Windows", "Android"]) {
   const main = load(platform);
   const cfg = main(profile());
   test(platform + " 只引用唯一节点，不沿用旧组或覆盖协议和 TUN", () => {
@@ -91,9 +90,11 @@ for (const platform of ["Windows", "Android", "Android_Concord"]) {
     const renamed = main(profile("USA"));
     assert.equal(renamed.rules.at(-1), "MATCH,USA-Only");
     assert.ok(renamed.dns.nameserver.every(url => url.endsWith("#USA-Only")));
-    if (isConcord) {
-      const academic = renamed["proxy-groups"].find(g => g.name === "Academic Web");
-      assert.deepEqual(Array.from(academic.proxies), ["DIRECT", "USA-Only"]);
+    const academic = renamed["proxy-groups"].find(g => g.name === "Academic Web");
+    assert.deepEqual(Array.from(academic.proxies), ["DIRECT", "USA-Only"]);
+    if (platform === "Android") {
+      const firefox = renamed["proxy-groups"].find(g => g.name === "Firefox");
+      assert.deepEqual(Array.from(firefox.proxies), ["DIRECT", "USA-Only"]);
     }
   });
 
@@ -137,24 +138,22 @@ for (const platform of ["Windows", "Android", "Android_Concord"]) {
     assert.equal(route(noUdp, { host: "time.windows.com", sites: ["geolocation-!cn"], port: 123, udp: true }), "DIRECT");
     assert.equal(route(noUdp, { port: 123, udp: true }), "DIRECT");
     assert.equal(route(noUdp, { host: "unknown.org" }), "USA");
-    if (isConcord) {
-      assert.equal(route(noUdp, { host: "www.nature.com", sites: ["cn"], udp: true }), "DIRECT");
-      assert.equal(route(noUdp, { host: "www.nature.com", sites: ["cn"], academic: "USA", udp: true }), "REJECT");
-    }
+    assert.equal(route(noUdp, { host: "www.nature.com", sites: ["cn"], udp: true }), "DIRECT");
+    assert.equal(route(noUdp, { host: "www.nature.com", sites: ["cn"], academic: "USA", udp: true }), "REJECT");
   });
 
-  test(platform + " DNS 分流与域名规则逐项对应且不沿用订阅的 fallback", () => {
+  test(platform + " DNS 分流与域名规则逐项对应，清除订阅的备用和追加解析", () => {
     const dns = cfg.dns;
     const policy = dns["nameserver-policy"];
     assert.equal(dns["enhanced-mode"], "fake-ip");
+    assert.equal(dns["fake-ip-range"], "198.18.0.1/16");
     assert.equal(dns.fallback, undefined);
+    assert.equal(dns["append-system"], undefined);
     assert.ok(dns.nameserver.length > 0 && dns.nameserver.every(u => /^https:.*#USA$/.test(u)));
-    const keys = [];
     for (const rule of cfg.rules) {
       const [type, value, target] = rule.split(",");
       if (type !== "GEOSITE" && type !== "DOMAIN-SUFFIX") continue;
       const key = (type === "GEOSITE" ? "geosite:" : "+.") + value;
-      keys.push(key);
       if (["+.edu.cn", "+.ustb.cn", "geosite:private"].includes(key)) {
         assert.equal(policy[key], "system://");
         assert.ok(dns["fake-ip-filter"].includes(key));
@@ -164,37 +163,34 @@ for (const platform of ["Windows", "Android", "Android_Concord"]) {
         assert.ok(policy[key].every(u => /^https:.*#DIRECT$/.test(u)), key);
       }
     }
-    if (!isConcord) {
-      assert.deepEqual(Array.from(dns["default-nameserver"]), ["223.5.5.5", "119.29.29.29"]);
-      assert.deepEqual(Object.keys(policy), keys);
-    } else {
-      assert.equal(dns["prefer-h3"], false);
-      assert.ok(dns["default-nameserver"].every(u => u.startsWith("https://")));
-      assert.ok(dns["direct-nameserver"].every(u => /^https:.*#DIRECT$/.test(u)));
-      assert.equal(dns["direct-nameserver-follow-policy"], true);
-      assert.deepEqual(Object.assign({}, dns["proxy-server-nameserver-policy"]), {
-        "geosite:private": "system://",
-        "+.edu.cn": "system://",
-        "+.ustb.cn": "system://"
-      });
-      const policyKeys = Object.keys(policy);
-      assert.equal(policy["+.resolver.arpa"], "rcode://name_error");
-      assert.ok(dns["fake-ip-filter"].includes("+.resolver.arpa"));
-      assert.ok(policyKeys.indexOf("+.resolver.arpa") < policyKeys.indexOf("geosite:geolocation-!cn"));
-      if (platform === "Android_Concord") {
-        assert.equal(policy["+.use-application-dns.net"], "rcode://name_error");
-        assert.ok(dns["fake-ip-filter"].includes("+.use-application-dns.net"));
-        assert.ok(policyKeys.indexOf("+.use-application-dns.net") < policyKeys.indexOf("geosite:mozilla"));
-      }
-      const extraChecks = platform === "Windows"
-        ? ["+.msftconnecttest.com", "+.msftncsi.com", "localhost.ptlogin2.qq.com", "localhost.sec.qq.com"]
-        : ["connect.rom.miui.com", "connectivitycheck.platform.hicloud.com",
-          "wifi.vivo.com.cn", "+.coloros.com", "+.allawnos.com", "+.heytapmobile.com"];
-      for (const checkKey of extraChecks) {
-        assert.ok(dns["fake-ip-filter"].includes(checkKey), checkKey);
-        assert.ok(policy[checkKey].every(u => /^https:.*#DIRECT$/.test(u)), checkKey);
-        assert.ok(policyKeys.indexOf(checkKey) < policyKeys.indexOf("geosite:geolocation-!cn"), checkKey);
-      }
+    assert.equal(dns["prefer-h3"], false);
+    assert.deepEqual(Array.from(dns["default-nameserver"]), [
+      "https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"
+    ]);
+    assert.ok(dns["direct-nameserver"].every(u => /^https:.*#DIRECT$/.test(u)));
+    assert.equal(dns["direct-nameserver-follow-policy"], true);
+    assert.deepEqual(Object.assign({}, dns["proxy-server-nameserver-policy"]), {
+      "geosite:private": "system://",
+      "+.edu.cn": "system://",
+      "+.ustb.cn": "system://"
+    });
+    const policyKeys = Object.keys(policy);
+    assert.equal(policy["+.resolver.arpa"], "rcode://name_error");
+    assert.ok(dns["fake-ip-filter"].includes("+.resolver.arpa"));
+    assert.ok(policyKeys.indexOf("+.resolver.arpa") < policyKeys.indexOf("geosite:geolocation-!cn"));
+    if (platform === "Android") {
+      assert.equal(policy["+.use-application-dns.net"], "rcode://name_error");
+      assert.ok(dns["fake-ip-filter"].includes("+.use-application-dns.net"));
+      assert.ok(policyKeys.indexOf("+.use-application-dns.net") < policyKeys.indexOf("geosite:mozilla"));
+    }
+    const extraChecks = platform === "Windows"
+      ? ["+.msftconnecttest.com", "+.msftncsi.com", "localhost.ptlogin2.qq.com", "localhost.sec.qq.com"]
+      : ["connect.rom.miui.com", "connectivitycheck.platform.hicloud.com",
+        "wifi.vivo.com.cn", "+.coloros.com", "+.allawnos.com", "+.heytapmobile.com"];
+    for (const checkKey of extraChecks) {
+      assert.ok(dns["fake-ip-filter"].includes(checkKey), checkKey);
+      assert.ok(policy[checkKey].every(u => /^https:.*#DIRECT$/.test(u)), checkKey);
+      assert.ok(policyKeys.indexOf(checkKey) < policyKeys.indexOf("geosite:geolocation-!cn"), checkKey);
     }
     assert.ok(cfg.sniffer["parse-pure-ip"]);
   });
@@ -216,21 +212,20 @@ test("Windows 的 CS2、完美、5E 共用开关，PASS 恢复后续分流", () 
   assert.equal(route(cfg, { process: "steam.exe" }), "USA");
 });
 
-test("Concord 版的 Academic Web 与安卓 Firefox 支持手动切换，知网等国内学术库保持直连", () => {
+test("两端的 Academic Web 与安卓 Firefox 支持手动切换，知网等国内学术库保持直连", () => {
   const win = load("Windows")(profile());
-  const androidConcordMain = load("Android_Concord");
-  const androidConcord = androidConcordMain(profile());
-  assert.throws(() => androidConcordMain(profile("Firefox")));
-  assert.throws(() => androidConcordMain(profile("Academic Web")));
-  assert.deepEqual(Array.from(androidConcord["proxy-groups"], g => g.name), ["USA", "Firefox", "Academic Web"]);
-  for (const cfg of [win, androidConcord]) {
+  const androidMain = load("Android");
+  const android = androidMain(profile());
+  assert.throws(() => androidMain(profile("Firefox")));
+  assert.throws(() => androidMain(profile("Academic Web")));
+  assert.deepEqual(Array.from(android["proxy-groups"], g => g.name), ["USA", "Firefox", "Academic Web"]);
+  for (const cfg of [win, android]) {
     assert.equal(route(cfg, { host: "www.nature.com", sites: ["cn", "geolocation-!cn"] }), "DIRECT");
     assert.equal(route(cfg, { host: "www.nature.com", sites: ["cn", "geolocation-!cn"], academic: "USA" }), "USA");
     assert.equal(route(cfg, { host: "www.cnki.net", sites: ["category-scholar-cn"], academic: "USA" }), "DIRECT");
   }
-  assert.equal(route(androidConcord, { host: "addons.mozilla.org" }), "DIRECT");
-  assert.equal(route(androidConcord, { host: "addons.mozilla.org", firefox: "USA" }), "USA");
-  const noUdp = androidConcordMain(profile());
+  assert.equal(route(android, { host: "addons.mozilla.org", firefox: "USA" }), "USA");
+  const noUdp = androidMain(profile());
   noUdp.proxies[0].udp = false;
   assert.equal(route(noUdp, { host: "addons.mozilla.org", udp: true }), "DIRECT");
   assert.equal(route(noUdp, { host: "addons.mozilla.org", firefox: "USA", udp: true }), "REJECT");
@@ -239,19 +234,13 @@ test("Concord 版的 Academic Web 与安卓 Firefox 支持手动切换，知网�
 test("Windows 更新和苹果中国仅在桌面端额外放行，Mozilla 仅在 Android 额外放行", () => {
   const win = load("Windows")(profile());
   const android = load("Android")(profile());
-  const androidConcord = load("Android_Concord")(profile());
-  assert.equal(android["proxy-groups"].length, 1);
   assert.ok(android.rules.every(rule => !rule.startsWith("PROCESS-")));
-  assert.ok(androidConcord.rules.every(rule => !rule.startsWith("PROCESS-")));
   assert.equal(route(win, { host: "dl.delivery.mp.microsoft.com" }), "DIRECT");
   assert.equal(route(win, { host: "www.msftconnecttest.com", sites: ["geolocation-!cn"] }), "DIRECT");
   assert.equal(route(win, { host: "dns.msftncsi.com", sites: ["geolocation-!cn"] }), "DIRECT");
   assert.equal(route(win, { host: "a1.mzstatic.com", sites: ["apple-cn", "geolocation-!cn"] }), "DIRECT");
   assert.equal(route(android, { host: "a1.mzstatic.com", sites: ["apple-cn", "geolocation-!cn"] }), "USA");
-  assert.equal(route(androidConcord, { host: "a1.mzstatic.com", sites: ["apple-cn", "geolocation-!cn"] }), "USA");
   assert.equal(route(win, { host: "addons.mozilla.org" }), "USA");
   assert.equal(route(android, { host: "addons.mozilla.org" }), "DIRECT");
-  assert.equal(route(androidConcord, { host: "addons.mozilla.org" }), "DIRECT");
   assert.equal(route(android, { host: "github.com", process: "org.mozilla.firefox" }), "USA");
-  assert.equal(route(androidConcord, { host: "github.com", process: "org.mozilla.firefox" }), "USA");
 });

@@ -1,4 +1,4 @@
-// FlClash Windows 0.9.7-pre.2 | Single US node
+// FlClash Windows 0.9.7 | Single US node
 // 从 src/override.js 生成。直接导入此文件即可。
 function main(config) {
   var nodes = config && config.proxies;

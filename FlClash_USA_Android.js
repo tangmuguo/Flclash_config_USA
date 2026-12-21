@@ -1,4 +1,4 @@
-// FlClash Android 0.9.5 | Single US node
+// FlClash Android 0.9.7 | Single US node
 // 从 src/override.js 生成。直接导入此文件即可。
 function main(config) {
   var nodes = config && config.proxies;
@@ -34,7 +34,7 @@ function main(config) {
   function domainRule(condition, key, target, servers) {
     rules.push(condition + "," + target);
     policy[key] = servers;
-    if (target === usa) {
+    if (target !== "DIRECT") {
       // 内核可能跳过不支持 UDP 的出口，不能再命中后面的国内直连规则。
       rules.push("AND,((NETWORK,udp),(" + condition + ")),REJECT");
     }
@@ -48,6 +48,17 @@ function main(config) {
     });
   }
 
+  var localPolicy = { "geosite:private": local };
+  campus.forEach(function (suffix) { localPolicy["+." + suffix] = local; });
+  function keepRealIP(list, dnsServers) {
+    list.forEach(function (item) {
+      if (realIP.indexOf(item) === -1) realIP.push(item);
+      policy[item] = dnsServers;
+    });
+  }
+  keepRealIP(["+.use-application-dns.net"], "rcode://name_error");
+  keepRealIP(["+.resolver.arpa"], "rcode://name_error");
+  keepRealIP(["time.*.com", "time.*.gov", "ntp.*.com"], domestic);
   domains("DIRECT", local, campus, ["private"]);
   [
     "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
@@ -68,24 +79,31 @@ function main(config) {
   ], ["google", "google-gemini", "youtube"]);
 
   var skipDomains = ["Mijia Cloud", "+.edu.cn", "+.ustb.cn"];
-  // 仅限 Mozilla 服务。浏览器中打开的其他站点按各自域名分流。
-  domains("DIRECT", domestic, [
+  if (nodeName === "Firefox" || nodeName === "Academic Web") {
+    throw new Error("请将节点改名以免与 " + nodeName + " 策略组重名。");
+  }
+  groups.push({ name: "Firefox", type: "select", proxies: ["DIRECT", usa] });
+  // 仅限 Mozilla 服务。默认直连，也可手动切到美区；浏览器中打开的其他站点按各自域名分流。
+  domains("Firefox", domestic, [
     "firefox.com", "mozilla.org", "mozilla.com", "mozilla.net", "firefoxusercontent.com",
     "mozgcp.net", "mozaws.net", "mozit.cloud", "mozmail.com", "mozilla.ai", "getpocket.com"
   ], ["mozilla"]);
-  realIP.push("connect.rom.miui.com", "connectivitycheck.platform.hicloud.com",
-    "wifi.vivo.com.cn", "+.coloros.com", "+.allawnos.com", "+.heytapmobile.com");
+  keepRealIP([
+    "connect.rom.miui.com", "connectivitycheck.platform.hicloud.com",
+    "wifi.vivo.com.cn", "+.coloros.com", "+.allawnos.com", "+.heytapmobile.com"
+  ], domestic);
 
   // 这两类也会被期刊库收录，按原有例外走美区。
   domains(usa, overseas, [], ["sci-hub", "z-library"]);
-  // 学术数据库和外文期刊即使也在海外分类里，仍走本地网络。
-  domains("DIRECT", domestic, [
-    "cnki.net", "wanfangdata.com.cn", "cqvip.com", "nature.com", "springernature.com",
-    "springer.com", "rsc.org", "sciencedirect.com", "elsevier.com", "els-cdn.com",
-    "wiley.com", "acs.org", "ieee.org", "science.org", "cell.com", "tandfonline.com",
-    "mdpi.com", "iop.org", "aip.org", "aps.org", "oup.com", "cambridge.org",
-    "webofscience.com", "clarivate.com", "endnote.com", "arxiv.org", "researchgate.net"
-  ], ["category-scholar-cn", "category-scholar-!cn"]);
+  groups.push({ name: "Academic Web", type: "select", proxies: ["DIRECT", usa] });
+  // 国内学术库保持直连；外文期刊与国际学术库默认直连，校外或受限时可切到美区。
+  domains("DIRECT", domestic, ["cnki.net", "wanfangdata.com.cn", "cqvip.com"], ["category-scholar-cn"]);
+  domains("Academic Web", domestic, [
+    "nature.com", "springernature.com", "springer.com", "rsc.org", "sciencedirect.com",
+    "elsevier.com", "els-cdn.com", "wiley.com", "acs.org", "ieee.org", "science.org",
+    "cell.com", "tandfonline.com", "mdpi.com", "iop.org", "aip.org", "aps.org", "oup.com",
+    "cambridge.org", "webofscience.com", "clarivate.com", "endnote.com", "arxiv.org", "researchgate.net"
+  ], ["category-scholar-!cn"]);
 
   domains("DIRECT", domestic, [
     // 通信、支付和购物
@@ -126,6 +144,7 @@ function main(config) {
   config.rules = rules;
   config.dns = {
     enable: true,
+    "prefer-h3": false,
     ipv6: false,
     "enhanced-mode": "fake-ip",
     "fake-ip-range": "198.18.0.1/16",
@@ -133,8 +152,11 @@ function main(config) {
     "use-hosts": false,
     "use-system-hosts": false,
     "respect-rules": false,
-    "default-nameserver": ["223.5.5.5", "119.29.29.29"],
+    "default-nameserver": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
     "proxy-server-nameserver": domestic.slice(),
+    "proxy-server-nameserver-policy": localPolicy,
+    "direct-nameserver": domestic.slice(),
+    "direct-nameserver-follow-policy": true,
     "nameserver-policy": policy,
     nameserver: overseas
   };

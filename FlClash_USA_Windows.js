@@ -77,16 +77,9 @@ function main(config) {
     "googleapis.com", "googleusercontent.com", "gstatic.com", "googlevideo.com"
   ], ["google", "google-gemini", "youtube"]);
 
-  if (nodeName === "CS2" || nodeName === "Academic Web") {
+  if (nodeName === "Academic Web") {
     throw new Error("请将节点改名以免与 " + nodeName + " 策略组重名。");
   }
-  groups.push({ name: "CS2", type: "select", proxies: ["DIRECT", "PASS"] });
-  // PASS 让游戏继续匹配后续域名和 IP 规则。Steam 主程序不在此列表中。
-  [
-    "cs2.exe", "5EClient.exe", "Bucky64.exe", "完美世界竞技平台.exe",
-    "pwautil.exe", "pwautil64.exe", "WmgpOptimizer.exe", "WmgpOptimizer_x64.exe"
-  ].forEach(function (name) { rules.push("PROCESS-NAME," + name + ",CS2"); });
-  rules.push("PROCESS-PATH-REGEX,(?i)[\\\\/]vibran[\\\\/](steamlauncher|steamnet_check)\\.exe$,CS2");
   domains("DIRECT", domestic, [
     "windowsupdate.com", "windowsupdate.microsoft.com", "update.microsoft.com",
     "delivery.mp.microsoft.com", "msftconnecttest.com", "msftncsi.com"

@@ -36,18 +36,16 @@ https://raw.githubusercontent.com/tangmuguo/Flclash_config_USA/main/FlClash_USA_
 | Google 学术、Google 中国域名、YouTube、ChatGPT、GitHub | 美区 | 美区 |
 | 微软中国分类 | 直连 | 直连 |
 | Windows 更新、系统网络连通性检测（NCSI）和苹果中国分类 | 额外直连 | 按通用规则 |
-| CS2、完美世界竞技平台、5E | `CS2` 开关默认直连 | 按通用规则 |
 | Mozilla 账号、同步和插件服务 | 按通用规则 | `Firefox` 默认直连 |
 | 无分类的域名，即使同时拿到了大陆公网 IP | 美区 | 美区 |
 | 只有目的 IP，没有可识别的域名 | 大陆 IP 直连，其余公网 IP 走美区 | 同左 |
 
-Google 优先于学术和国内分类。Sci-Hub 和 Z-Library 走美区。明确的站点例外之后，先匹配海外域名库，再匹配国内域名库。微信、Firefox 等应用中打开的网页仍按目标站点分流。TCP 123 仍按常规规则分流，原有校时域名继续直连。
+Google 优先于学术和国内分类。Sci-Hub 和 Z-Library 走美区。明确的站点例外之后，先匹配海外域名库，再匹配国内域名库。微信、Firefox 等应用中打开的网页仍按目标站点分流。Windows 上的 CS2、完美和 5E 也按通用规则分流，不设置游戏策略组或进程例外。TCP 123 仍按常规规则分流，原有校时域名继续直连。
 
 只有在内核看不到域名时，才用 `GEOIP,CN,DIRECT,no-resolve` 判断大陆公网 IP。应用自带加密 DNS 且嗅探失败时，内核可能只看到 IP。代理节点不支持 UDP 时，需代理的 UDP 请求会被拒绝。
 
 ### 手动策略开关
 
-- **Windows 游戏开关（`CS2`）** 默认选 `DIRECT`，让识别到的 CS2、完美、5E 及其专用辅助进程直连。Steam 主程序继续按目标站点分流。选择 `PASS` 可让游戏进程也继续匹配后续规则。请在「工具 → 核心 → 网络」开启 TUN，并在「工具 → 设置 → 常规」确认查找进程已开启（默认 `strict`，开启「始终查找进程」为 `always`）。在打开平台前选择策略，切换后用新连接验证。
 - **外文期刊开关（`Academic Web`）** 在两端均默认选 `DIRECT`。校外访问受限或本地直连缓慢时，可切到 `USA` 强制走美区。知网、万方、维普等国内学术库仍保持直连。
 - **Android 的 `Firefox` 开关** 仅控制 Mozilla 账号、同步与扩展服务，默认选 `DIRECT`，可切到 `USA`。Firefox 浏览器内访问的其他网站按各自域名分流。
 

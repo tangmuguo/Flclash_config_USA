@@ -27,7 +27,7 @@ function profile(name = "Single relay") {
 // 模拟规则的先后关系。GeoSite 分类和目的 IP 是否在中国由每个用例明确给出。
 function route(cfg, {
   host = "", sites = [], cn = false, process = "", port = 443, ip = "",
-  game, firefox, academic, udp = false
+  firefox, academic, udp = false
 }) {
   function hit(type, value) {
     switch (type) {
@@ -53,7 +53,7 @@ function route(cfg, {
       default: throw new Error("缺少测试匹配器 " + type);
     }
   }
-  const toggles = { CS2: game, Firefox: firefox, "Academic Web": academic };
+  const toggles = { Firefox: firefox, "Academic Web": academic };
   for (const rule of cfg.rules) {
     const guard = /^AND,\(\(NETWORK,udp\),\(([^,]+),(.+)\)\),(DIRECT|REJECT)$/.exec(rule);
     if (guard) {
@@ -270,20 +270,20 @@ test("切换期刊和 Mozilla 出口后，真实解析策略仍指定国内 DoH�
   }
 });
 
-test("Windows 的 CS2、完美、5E 共用开关，PASS 恢复后续分流", () => {
+test("Windows 的 CS2、完美和 5E 按目标走通用规则", () => {
   const main = load("Windows");
   const cfg = main(profile());
-  assert.throws(() => main(profile("CS2")));
+  assert.doesNotThrow(() => main(profile("CS2")));
   assert.throws(() => main(profile("Academic Web")));
-  assert.deepEqual(Array.from(cfg["proxy-groups"], g => g.name), ["USA", "CS2", "Academic Web"]);
-  assert.deepEqual(Array.from(cfg["proxy-groups"][1].proxies), ["DIRECT", "PASS"]);
-  for (const process of ["cs2.exe", "5EClient.exe", "完美世界竞技平台.exe", "C:\\5E\\vibran\\steamlauncher.exe"]) {
-    assert.equal(route(cfg, { process, udp: true }), "DIRECT");
-    assert.equal(route(cfg, { process, udp: true, game: "PASS" }), "USA");
-    assert.equal(route(cfg, { process, game: "PASS", cn: true }), "DIRECT");
+  assert.deepEqual(Array.from(cfg["proxy-groups"], g => g.name), ["USA", "Academic Web"]);
+  assert.ok(cfg.rules.every(rule => !rule.startsWith("PROCESS-")));
+  for (const process of ["cs2.exe", "5EClient.exe", "Bucky64.exe", "完美世界竞技平台.exe",
+    "pwautil.exe", "WmgpOptimizer.exe", "C:\\5E\\vibran\\steamlauncher.exe", "C:\\5E\\vibran\\steamnet_check.exe"]) {
+    for (const context of [{ udp: true }, { host: "www.bilibili.com", udp: true },
+      { host: "unlisted.org", cn: true }, { cn: true, udp: true }]) {
+      assert.equal(route(cfg, { ...context, process }), route(cfg, context), process);
+    }
   }
-  assert.equal(route(cfg, { process: "C:\\Steam\\steamlauncher.exe" }), "USA");
-  assert.equal(route(cfg, { process: "steam.exe" }), "USA");
 });
 
 test("两端的 Academic Web 与安卓 Firefox 支持手动切换，知网等国内学术库保持直连", () => {
